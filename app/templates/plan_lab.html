@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>退货查询试跑 · 预备语句执行计划轨迹</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1f2430; --muted: #6b7280;
+    --line: #e3e6ea; --accent: #2563eb;
+    --ok: #15803d; --ok-bg: #dcfce7;
+    --warn: #b45309; --warn-bg: #fef3c7;
+    --bad: #b91c1c; --bad-bg: #fee2e2;
+    --neutral: #4b5563; --neutral-bg: #e5e7eb;
+    --info: #1d4ed8; --info-bg: #dbeafe;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.55 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { padding: 18px 24px 6px; }
+  header h1 { font-size: 20px; margin: 0 0 4px; }
+  header p { margin: 0; color: var(--muted); }
+  header a { color: var(--accent); }
+  main { padding: 12px 24px 40px; max-width: 1180px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+           padding: 14px 16px; margin-bottom: 16px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px;
+           padding: 7px 16px; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  button.secondary { background: #fff; color: var(--accent); border: 1px solid var(--accent); }
+  button.danger { background: #fff; color: var(--bad); border: 1px solid var(--bad); }
+  button.big { padding: 9px 18px; font-weight: 600; }
+  select, input[type=number] { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  input[type=number] { width: 110px; }
+  .hint { color: var(--muted); font-size: 12.5px; }
+  .hint code, code.inline { background: #eef1f5; border-radius: 4px; padding: 1px 5px;
+             font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .badge { display: inline-block; border-radius: 999px; padding: 1px 10px; font-size: 12px;
+           font-weight: 600; white-space: nowrap; }
+  .badge.ok { color: var(--ok); background: var(--ok-bg); }
+  .badge.warn { color: var(--warn); background: var(--warn-bg); }
+  .badge.bad { color: var(--bad); background: var(--bad-bg); }
+  .badge.neutral { color: var(--neutral); background: var(--neutral-bg); }
+  .badge.info { color: var(--info); background: var(--info-bg); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid var(--line); padding: 5px 8px; text-align: left;
+           vertical-align: top; font-size: 12.5px; }
+  th { background: #f1f3f6; font-weight: 600; }
+  td pre { margin: 0; white-space: pre-wrap; word-break: break-all;
+           font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+  .mini th, .mini td { padding: 2px 6px; font-size: 12px; }
+  .muted { color: var(--muted); } .err { color: var(--bad); }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px;
+        font-size: 13px; margin: 6px 0 0; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .error-banner { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad);
+                  border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; }
+  .banner { border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; }
+  .banner.info { background: var(--info-bg); color: var(--info); border: 1px solid var(--info); }
+  .banner.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn); }
+  .banner.bad { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad); }
+  h3.sub { font-size: 15px; margin: 16px 0 6px; }
+  .kind { font-weight: 600; white-space: nowrap; }
+  .kind.query { color: #7c3aed; } .kind.stats { color: #b45309; }
+  .kind.disconnect { color: var(--bad); } .kind.session { color: var(--ok); }
+  .kind.life { color: var(--muted); }
+  .planline { margin-top: 4px; }
+  .planline b { font-weight: 600; }
+  .delta.hot { background: var(--warn-bg); }
+  .num { font-variant-numeric: tabular-nums; }
+  details summary { cursor: pointer; color: var(--accent); font-size: 12.5px; margin-top: 4px; }
+  .legend { font-size: 12.5px; color: var(--muted); margin: 4px 0 10px; }
+  .legend .badge { margin-right: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>退货查询试跑 · 预备语句执行计划轨迹</h1>
+  <p>逐次输入门店编号，在同一 PostgreSQL 会话里反复 <code class="inline">EXECUTE</code>
+     同一条预备语句。每点一次查询，数据库只为这条语句选一次计划并实际执行一次；
+     这里记录实际执行计划、执行耗时与所用计划类型（通用 / 定制）。
+     刷新页面只读记录。 <a href="/">← 返回并发写入观测台</a></p>
+</header>
+<main>
+  <div id="banners"></div>
+
+  <section class="panel">
+    <div class="row" style="margin-top:0">
+      <b>试跑状态：</b><span id="statusBadge" class="badge neutral">读取中…</span>
+      <span class="hint" id="statusHint"></span>
+      <span style="flex:1"></span>
+      <button type="button" class="secondary" id="refresh">刷新（只读）</button>
+    </div>
+    <dl class="kv" id="sessionInfo"></dl>
+    <div class="row">
+      <button type="button" id="start" class="big">开始试跑（重置样例数据并建立会话）</button>
+      <button type="button" id="reconnect" class="secondary">重新连接（保留记录）</button>
+      <button type="button" id="end" class="danger">结束试跑（释放连接）</button>
+    </div>
+    <div class="hint" style="margin-top:8px">
+      开始试跑会重建样例表 <code>ret_orders</code>（15 万行退货单），并建立一条专用会话、
+      在其中 <code>PREPARE store_returns_q(int)</code>。之后所有查询都只走这条会话。
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="row" style="margin-top:0">
+      <label for="storeId"><b>门店编号：</b></label>
+      <input id="storeId" type="number" min="1" max="999999" step="1" placeholder="例如 1">
+      <button type="button" id="query" class="big">查询一次（选一次计划，执行一次）</button>
+      <span class="hint" id="queryHint"></span>
+    </div>
+
+    <div class="row">
+      <label for="distribution"><b>样例分布：</b></label>
+      <select id="distribution"></select>
+      <button type="button" class="secondary" id="redistribute">调整样例分布并更新统计</button>
+      <span class="hint" id="distributionHint"></span>
+    </div>
+    <div class="hint" style="margin-top:6px">
+      调整分布用<b>另一条连接</b>执行 <code>UPDATE</code> + <code>ANALYZE</code>，不碰查询会话；
+      <code>ANALYZE</code> 返回的时刻会以“统计更新完成”记入轨迹，之后可继续用原会话查询。
+      执行计划在统计变化后可能随之改变。
+    </div>
+  </section>
+
+  <section class="panel" id="summaryPanel" hidden>
+    <h3 class="sub" style="margin-top:0">样例数据概况（只读）</h3>
+    <div id="summary"></div>
+  </section>
+
+  <section class="panel">
+    <h3 class="sub" style="margin-top:0">轨迹</h3>
+    <div class="legend">
+      <span class="badge info">定制计划</span>每次执行单独优化（前 5 次）
+      <span class="badge neutral">通用计划</span>复用同一计划
+      <span class="badge warn">计划变化</span>与上一次查询的计划不同
+    </div>
+    <div id="trail"><p class="muted">尚无记录。点“开始试跑”后开始。</p></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = null;
+let distributions = [];
+let busy = false;
+
+const STATUS_CLASS = {
+  new: "neutral", idle: "warn", live: "ok", broken: "bad", ended: "neutral",
+};
+const EVENT_LABEL = {
+  trial_start: ["life", "开始试跑"],
+  sample_seed: ["life", "重置样例数据"],
+  session_ready: ["session", "会话就绪"],
+  query: ["query", "查询"],
+  query_error: ["disconnect", "查询出错"],
+  stats_update: ["stats", "统计更新完成"],
+  distribution_error: ["disconnect", "调整分布失败"],
+  disconnect: ["disconnect", "连接中断"],
+  reconnect: ["session", "重新连接"],
+  session_error: ["disconnect", "会话建立失败"],
+  seed_error: ["disconnect", "样例数据初始化失败"],
+  end: ["life", "结束试跑"],
+};
+const PLAN_TYPE = {
+  custom: ["定制计划", "info"],
+  generic: ["通用计划", "neutral"],
+  unknown: ["类型未识别", "bad"],
+};
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+function fmtMs(v) { return v === null || v === undefined ? "—" : Number(v).toFixed(2) + " ms"; }
+function fmtTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleTimeString("zh-CN", { hour12: false }) +
+    "." + String(d.getMilliseconds()).padStart(3, "0");
+}
+
+function banner(kind, text) { $("banners").appendChild(el("div", "banner " + kind, text)); }
+function clearBanners() { $("banners").textContent = ""; }
+
+async function api(method, url, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(url, opts);
+  let data = null;
+  try { data = await resp.json(); } catch (e) { data = null; }
+  if (!resp.ok) {
+    const msg = (data && data.error) || ("HTTP " + resp.status);
+    const err = new Error(msg);
+    err.status = resp.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function canQuery() { return state && state.status === "live" && !busy; }
+// 服务器端已看不到专用会话（空闲时被单方面断开）：刷新是只读的，只能提示，
+// 真正的状态由下一次查询/重连确认。
+function looksDisconnected() {
+  return !!state && state.status === "live" && state.session_present === false;
+}
+
+function renderControls() {
+  const status = state ? state.status : "new";
+  const badge = $("statusBadge");
+  badge.className = "badge " + (STATUS_CLASS[status] || "neutral");
+  badge.textContent = state ? state.status_label : "读取中…";
+
+  const hints = {
+    new: "点“开始试跑”创建样例数据与专用会话。",
+    idle: "样例数据已就绪，但专用会话未建立；可重新连接。",
+    live: "专用会话在线，可以逐次查询。",    broken: "数据库连接已断开：已有记录保留，可“重新连接”后用新会话继续。",
+    ended: "试跑已结束，连接已释放；记录保留。再点“开始试跑”可开新一轮。",
+  };
+  $("statusHint").textContent = looksDisconnected()
+    ? "服务器上已看不到专用会话（可能是空闲时被断开）；刷新本身只读，"
+      + "请点“重新连接”，或点一次查询确认。"
+    : (hints[status] || "");
+
+  const s = state ? state.session : null;
+  const dl = $("sessionInfo");
+  dl.textContent = "";
+  if (s) {
+    const add = (k, v) => { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); };
+    add("会话 pid", s.pid === null ? "—" : String(s.pid));
+    add("预备语句", s.statement_name);
+    add("plan_cache_mode", s.plan_cache_mode || "—");
+    add("会话开始", fmtTime(s.started_at));
+    add("会话结束", s.ended_at ? fmtTime(s.ended_at) +
+      (s.end_reason === "disconnect" ? "（连接中断）" : "（主动结束）") : "—");
+    add("语句", s.statement_sql);
+  }
+
+  $("start").disabled = busy || status === "live";
+  $("reconnect").disabled = busy || (status !== "broken" && !looksDisconnected());
+  $("end").disabled = busy || status === "new" || status === "ended";
+  $("query").disabled = !canQuery();
+  $("redistribute").disabled = busy || !state || !state.trial.started_at ||
+    status === "ended";
+  $("queryHint").textContent = status === "live" ? "" : "需要会话在线才能查询。";
+}
+
+function renderSummary() {
+  const panel = $("summaryPanel");
+  const box = $("summary");
+  box.textContent = "";
+  const sum = state && state.summary;
+  if (!sum) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  if (state.summary_error) {
+    box.appendChild(el("div", "hint", state.summary_error));
+    return;
+  }
+  if (!sum.exists) {
+    box.appendChild(el("div", "hint", "样例表还不存在（尚未开始试跑）。"));
+    return;
+  }
+  const dl = el("dl", "kv");
+  const add = (k, v) => { dl.appendChild(el("dt", null, k)); dl.appendChild(el("dd", null, v)); };
+  add("行数", String(sum.rows));
+  add("门店数", String(sum.stores));
+  add("TOP 门店（退货单数）", sum.top_stores
+    .map((r) => `#${r.store_id}: ${r.returns}`).join("，") || "—");
+  add("表中最后 ANALYZE", sum.last_analyze ? sum.last_analyze + "（本会话统计更新次数 " +
+    sum.analyze_count + "）" : "—");
+  box.appendChild(dl);
+}
+
+function renderNodes(nodes) {
+  const table = el("table", "mini");
+  const head = el("tr");
+  ["节点", "关系 / 索引", "估计行", "实际行", "每循环实际耗时"].forEach(
+    (t) => head.appendChild(el("th", null, t)));
+  table.appendChild(head);
+  nodes.forEach((n) => {
+    const tr = el("tr");
+    const name = el("td");
+    name.style.paddingLeft = (6 + n.depth * 14) + "px";
+    name.textContent = (n.depth ? "└ " : "") + n.node_type;
+    tr.appendChild(name);
+    tr.appendChild(el("td", null, [n.relation, n.index].filter(Boolean).join(" / ") || "—"));
+    tr.appendChild(el("td", "num", String(n.est_rows)));
+    tr.appendChild(el("td", "num", String(n.actual_rows)));
+    tr.appendChild(el("td", "num", fmtMs(n.actual_total_ms) +
+      (n.loops && n.loops > 1 ? " ×" + n.loops : "")));
+    table.appendChild(tr);
+  });
+  return table;
+}
+
+function renderQueryEvent(ev) {
+  const cell = el("div", "planline");
+  const [label, cls] = PLAN_TYPE[ev.plan_type] || PLAN_TYPE.unknown;
+  cell.appendChild(el("span", "badge " + cls, label));
+  if (ev.plan_type_changed) cell.appendChild(el("span", "badge warn", " 计划类型变了"));
+  else if (ev.plan_changed) cell.appendChild(el("span", "badge warn", " 计划变化"));
+  cell.appendChild(el("span", "muted", "  门店 " + ev.store_id + "　"));
+  cell.appendChild(el("strong", null, "执行 " + fmtMs(ev.execution_ms)));
+  cell.appendChild(el("span", "muted", "　规划 " + fmtMs(ev.planning_ms) +
+    "　往返 " + fmtMs(ev.wall_ms) +
+    "　shared hit/read " + ev.shared_hit + "/" + ev.shared_read));
+  const shape = el("div", "muted");
+  shape.textContent = "计划： " + ev.plan_shape;
+  cell.appendChild(shape);
+  const det = el("details");
+  det.appendChild(el("summary", null, "计划树（每个节点：估计行 → 实际行）"));
+  det.appendChild(renderNodes(ev.nodes || []));
+  cell.appendChild(det);
+  return cell;
+}
+
+function renderStatsEvent(ev) {
+  const box = el("div");
+  box.appendChild(el("div", null,
+    "分布：" + ev.distribution_name +
+    "　（另一条连接 pid " + ev.aux_pid + "，查询会话 pid " + ev.trial_pid + "）"));
+  box.appendChild(el("div", "num muted",
+    "UPDATE " + ev.rows_updated + " 行 · " + fmtMs(ev.update_ms) +
+    "　ANALYZE " + fmtMs(ev.analyze_ms) +
+    "　统计更新完成时刻 " + ev.stats_updated_at));
+  box.appendChild(el("div", "muted",
+    "样例表现在 " + ev.rows + " 行 / " + ev.stores + " 个门店"));
+  return box;
+}
+
+function renderEvent(ev) {
+  const tr = el("tr");
+  tr.appendChild(el("td", "num", "#" + ev.seq));
+  tr.appendChild(el("td", "num", fmtTime(ev.at)));
+  const [cls, label] = EVENT_LABEL[ev.kind] || ["life", ev.kind];
+  const kindTd = el("td");
+  kindTd.appendChild(el("span", "kind " + cls, label));
+  tr.appendChild(kindTd);
+  const td = el("td");
+  td.appendChild(el("div", null, ev.message));
+
+  if (ev.kind === "query") td.appendChild(renderQueryEvent(ev));
+  if (ev.kind === "stats_update") td.appendChild(renderStatsEvent(ev));
+  if (ev.kind === "sample_seed") {
+    td.appendChild(el("div", "muted num",
+      "分布 " + ev.distribution + " · " + ev.rows + " 行 · " +
+      ev.duration_ms + " ms"));
+  }
+  if (ev.kind === "session_ready" || ev.kind === "reconnect") {
+    td.appendChild(el("div", "muted",
+      "pid " + ev.pid + " · plan_cache_mode=" + ev.plan_cache_mode +
+      (ev.statement ? " · PREPARE " + ev.statement : "")));
+  }
+  if (ev.pgcode || ev.error) {
+    td.appendChild(el("div", "err", (ev.pgcode ? ev.pgcode + " " : "") + ev.error));
+  }
+  tr.appendChild(td);
+  return tr;
+}
+
+function renderTrail() {
+  const box = $("trail");
+  box.textContent = "";
+  const events = (state && state.events) || [];
+  if (!events.length) {
+    box.appendChild(el("p", "muted", "尚无记录。点“开始试跑”后开始。"));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["#", "时刻", "事件", "详情"].forEach((t) => head.appendChild(el("th", null, t)));
+  table.appendChild(head);
+  events.forEach((ev) => table.appendChild(renderEvent(ev)));
+  box.appendChild(table);
+}
+
+function renderBanners() {
+  clearBanners();
+  if (!state) return;
+  if (state.status === "broken") {
+    banner("bad", "数据库连接已断开。已有记录全部保留；可点“重新连接”建立新会话继续，"
+      + "或“结束试跑”收尾。");
+  } else if (state.status === "ended") {
+    banner("info", "试跑已结束，连接已释放。刷新页面或继续查看都不会再执行查询；"
+      + "记录保留。");
+  } else if (state.status === "idle") {
+    banner("warn", "样例数据已就绪，但没有可用的查询会话。可点“重新连接”。");
+  }
+}
+
+function render() {
+  renderControls();
+  renderSummary();
+  renderTrail();
+  renderBanners();
+}
+
+async function refreshState() {
+  state = await api("GET", "/api/plan-lab/state");
+  render();
+}
+
+async function withBusy(button, fn) {
+  if (busy) return;
+  busy = true;
+  clearBanners();
+  button.disabled = true;
+  try {
+    await fn();
+  } catch (e) {
+    banner("bad", e.message + (e.status === 410 ? "（连接已中断，记录已保留）" : ""));
+    try { state = await api("GET", "/api/plan-lab/state"); } catch (_) { /* 保持旧快照 */ }
+  } finally {
+    busy = false;
+    renderControls();
+  }
+}
+
+async function start() {
+  await withBusy($("start"), async () => {
+    state = await api("POST", "/api/plan-lab/start");
+    render();
+  });
+}
+async function query() {
+  const raw = $("storeId").value.trim();
+  if (!raw) { $("queryHint").textContent = "请先输入门店编号。"; return; }
+  $("queryHint").textContent = "";
+  await withBusy($("query"), async () => {
+    state = await api("POST", "/api/plan-lab/query", { store_id: raw });
+    render();
+  });
+}
+async function redistribute() {
+  const id = $("distribution").value;
+  if (!id) return;
+  $("distributionHint").textContent = "正在用另一条连接调整样例分布……";
+  await withBusy($("redistribute"), async () => {
+    state = await api("POST", "/api/plan-lab/redistribute", { distribution: id });
+    $("distributionHint").textContent = "已更新，统计更新完成时刻见轨迹。";
+    render();
+  });
+}
+async function reconnect() {
+  await withBusy($("reconnect"), async () => {
+    state = await api("POST", "/api/plan-lab/reconnect");
+    render();
+  });
+}
+async function end() {
+  if (!confirm("结束试跑并释放数据库连接？记录会保留。")) return;
+  await withBusy($("end"), async () => {
+    state = await api("POST", "/api/plan-lab/end");
+    render();
+  });
+}
+
+async function loadDistributions() {
+  try {
+    distributions = await api("GET", "/api/plan-lab/distributions");
+    const sel = $("distribution");
+    distributions.forEach((d) => {
+      const opt = el("option", null, d.name + " — " + d.description);
+      opt.value = d.id;
+      sel.appendChild(opt);
+    });
+    sel.value = "hot-1";
+  } catch (e) {
+    banner("warn", "分布选项加载失败：" + e.message);
+  }
+}
+
+$("start").addEventListener("click", start);
+$("query").addEventListener("click", query);
+$("redistribute").addEventListener("click", redistribute);
+$("reconnect").addEventListener("click", reconnect);
+$("end").addEventListener("click", end);
+$("refresh").addEventListener("click", () => withBusy($("refresh"), refreshState));
+$("storeId").addEventListener("keydown", (e) => { if (e.key === "Enter") query(); });
+
+loadDistributions().then(refreshState).catch((e) => {
+  banner("bad", "读取试跑状态失败：" + e.message);
+  renderControls();
+});
+</script>
+</body>
+</html>

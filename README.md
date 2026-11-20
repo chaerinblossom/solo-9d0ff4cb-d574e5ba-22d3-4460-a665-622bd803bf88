@@ -29,6 +29,56 @@ docker compose up --build
 `web` 依赖 `db` 的健康检查，数据库就绪后页面即可用。端口默认 `127.0.0.1:8080`
 （本工具不做任何鉴权，会原样执行你贴的 SQL，请勿暴露到公共网络）。
 
+## 门店退货查询试跑（预备语句执行计划轨迹）
+
+页面右上角 **「退货查询试跑 →」**（或直接打开 `/plan-lab`）是给“连接反复使用后
+查询变慢、执行计划何时变了”用的入口。它不复用上面的隔离级别沙箱，而是一条
+专用会话：
+
+- 页面上逐次输入门店编号，每点一次「查询一次」，就在**同一条 PostgreSQL 会话**
+  上对**同一条预备语句** `store_returns_q(int)` 执行一次
+  `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE`；
+- 因此数据库**只为这条语句选一次计划并实际执行一次**（`EXPLAIN ANALYZE` 会真正
+  执行；这里不返回结果集，避免为了取结果再执行第二遍）；
+- 每次查询记入轨迹：实际执行计划树（各节点估计行 → 实际行、耗时、buffer）、
+  执行耗时、规划耗时、往返耗时，以及本次用的是**定制计划**还是**通用计划**——
+  以会话内 `pg_prepared_statements.custom_plans / generic_plans` 执行前后的
+  计数差为准（每次执行恰好一个计数 +1）；
+- **刷新页面只读记录**：`GET /api/plan-lab/state` 只回放内存中的轨迹，
+  不执行预备语句、不新增轨迹；
+- 「调整样例分布并更新统计」用**另一条连接**执行 `UPDATE ret_orders` +
+  `ANALYZE`，不碰查询会话；`ANALYZE` 返回的时刻作为“统计更新完成”写入轨迹，
+  之后继续用原会话查询；
+- 连接断开（如 `pg_terminate_backend`）时保留全部记录，轨迹里追加
+  「连接中断」事件，状态标为中断，查询返回 410；可以「重新连接」建立新会话
+  （记录保留）继续，或「结束试跑」释放连接；结束后记录仍可查看。
+
+样例表 `ret_orders` 有 15 万行退货单，`store_id` 上有普通索引。初始分布集中在
+1 号店（约 13.5 万单），其余 49 个门店各约 2000 单。默认 `plan_cache_mode=auto`
+下：前 5 次执行走定制计划（1 号店 → 并行顺序扫描），第 6 次起改为通用计划
+（1 号店 → bitmap 索引扫描，明显变慢）。把分布调整为「均衡」或「集中在 7 号店」
+并 `ANALYZE` 后，同一会话的后续查询会在新统计上重新选计划，轨迹里能直接看到
+计划形状、类型和耗时的变化。
+
+网页与接口（全部在 `app/plan_lab.py`）：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/plan-lab` | 页面 |
+| GET | `/api/plan-lab/state` | 只读快照（刷新用） |
+| GET | `/api/plan-lab/distributions` | 可选的门店分布 |
+| POST | `/api/plan-lab/start` | 重置样例数据、建立专用会话并 PREPARE |
+| POST | `/api/plan-lab/query` | `{store_id}`：选一次计划、执行一次 |
+| POST | `/api/plan-lab/redistribute` | `{distribution}`：另一条连接改分布 + ANALYZE |
+| POST | `/api/plan-lab/reconnect` | 断开后用新连接继续（保留记录） |
+| POST | `/api/plan-lab/end` | 结束试跑、释放连接（保留记录） |
+
+自测（覆盖上面每条行为）：
+
+```bash
+docker compose exec web python tests/plan_lab_selftest.py
+```
+
 ## 页面与脚本语法
 
 页面上三段可编辑内容：
@@ -78,6 +128,7 @@ COMMIT;
 ```bash
 docker compose up -d --build
 docker compose exec web python tests/selftest.py
+docker compose exec web python tests/plan_lab_selftest.py
 ```
 
 也可以对着任意可达的 PostgreSQL 跑：
@@ -98,7 +149,12 @@ PGHOST=... PGDATABASE=... PGUSER=... PGPASSWORD=... python tests/selftest.py
 - `app/script_parser.py`：`@A complete` / `@B blocked` 头部解析，带行号报错。
 - `app/main.py`：Flask 页面与 `/api/run`。所有请求共用一个沙箱库，同一时刻只允许
   一轮实验在跑（其余请求收到 409）。
-- `tests/selftest.py`：上面的端到端自测。
+- `app/plan_lab.py`：退货查询试跑。单例 `PlanLab` 持有专用会话（一条连接
+  `autocommit`）与轨迹；所有操作在同一把锁下串行；统计更新用临时连接，
+  快照另用只读连接读概况，二者都不碰专用会话。
+- `tests/selftest.py`：隔离级别沙箱的端到端自测。
+- `tests/plan_lab_selftest.py`：试跑页面的端到端自测（逐次执行、计划类型切换、
+  刷新只读、统计更新、断开与重连、结束释放连接）。
 
 ## 限制与说明
 

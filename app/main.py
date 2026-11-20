@@ -8,6 +8,7 @@ import threading
 from flask import Flask, jsonify, render_template, request
 
 from engine import run_experiment
+from plan_lab import DISTRIBUTIONS, PlanLab, PlanLabError
 from presets import PRESETS
 from script_parser import ScriptError, parse_script
 
@@ -15,6 +16,9 @@ app = Flask(__name__)
 
 # 所有请求共用一个沙箱库，同一时刻只允许跑一轮实验，避免互相重置数据
 RUN_LOCK = threading.Lock()
+
+# 退货查询试跑：单次试跑的状态都在这里（页面刷新只读）
+PLAN_LAB = PlanLab()
 
 DEFAULT_TIMEOUT = 5.0
 MAX_TIMEOUT = 60.0
@@ -69,6 +73,93 @@ def run():
     finally:
         RUN_LOCK.release()
     return jsonify({"rounds": rounds, "timeout_s": timeout_s})
+
+
+@app.get("/plan-lab")
+def plan_lab_page():
+    return render_template("plan_lab.html")
+
+
+def _plan_lab_error(exc):
+    return jsonify({"error": exc.message}), exc.status_code
+
+
+def _store_id_from(body):
+    raw = body.get("store_id")
+    if raw is None or raw == "":
+        raise PlanLabError("请输入门店编号")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise PlanLabError("门店编号必须是整数")
+    if not 1 <= value <= 999_999:
+        raise PlanLabError("门店编号需在 1–999999 之间")
+    return value
+
+
+@app.get("/api/plan-lab/state")
+def plan_lab_state():
+    """只读快照：刷新页面只读记录，不会执行预备语句，也不会新增轨迹。"""
+    try:
+        return jsonify(PLAN_LAB.snapshot())
+    except PlanLabError as exc:
+        return _plan_lab_error(exc)
+
+
+@app.get("/api/plan-lab/distributions")
+def plan_lab_distributions():
+    return jsonify([
+        {k: d[k] for k in ("id", "name", "description")} for d in DISTRIBUTIONS
+    ])
+
+
+@app.post("/api/plan-lab/start")
+def plan_lab_start():
+    try:
+        return jsonify(PLAN_LAB.start(conninfo()))
+    except PlanLabError as exc:
+        return _plan_lab_error(exc)
+
+
+@app.post("/api/plan-lab/query")
+def plan_lab_query():
+    body = request.get_json(force=True, silent=True) or {}
+    try:
+        store_id = _store_id_from(body)
+    except PlanLabError as exc:
+        return _plan_lab_error(exc)
+    try:
+        PLAN_LAB.query(store_id)
+        return jsonify(PLAN_LAB.snapshot())
+    except PlanLabError as exc:
+        return _plan_lab_error(exc)
+
+
+@app.post("/api/plan-lab/redistribute")
+def plan_lab_redistribute():
+    body = request.get_json(force=True, silent=True) or {}
+    try:
+        PLAN_LAB.redistribute(str(body.get("distribution") or ""))
+        return jsonify(PLAN_LAB.snapshot())
+    except PlanLabError as exc:
+        return _plan_lab_error(exc)
+
+
+@app.post("/api/plan-lab/reconnect")
+def plan_lab_reconnect():
+    try:
+        return jsonify(PLAN_LAB.reconnect())
+    except PlanLabError as exc:
+        return _plan_lab_error(exc)
+
+
+@app.post("/api/plan-lab/end")
+def plan_lab_end():
+    try:
+        PLAN_LAB.end()
+        return jsonify(PLAN_LAB.snapshot())
+    except PlanLabError as exc:
+        return _plan_lab_error(exc)
 
 
 if __name__ == "__main__":
